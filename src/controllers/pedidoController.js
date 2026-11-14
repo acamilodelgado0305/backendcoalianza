@@ -7,6 +7,43 @@ const esProductoServicio = (p) =>
     p.tipo_item === 'servicio' ||
     p.cantidad === null;
 
+// ── Stock de los pedidos ───────────────────────────────────────────────────
+// Desde Oct 2026 el inventario sale al COMPLETAR el pedido (ENTREGADO), no al
+// crearlo: un pedido se puede tomar aunque no haya stock (se hace por encargo).
+// `pedidos.stock_descontado` dice si ese pedido ya lo descontó —los creados
+// antes del cambio lo descontaban al crearse— para devolverlo una sola vez al
+// anularlo, editarlo, regresarlo a pendiente o borrarlo.
+
+const detallesConInventario = (tx, pedidoId) => tx.detalle_pedidos.findMany({
+    where: { pedido_id: pedidoId },
+    include: { inventario: { select: { nombre: true, cantidad: true, tipo_programa: true, tipo_item: true } } },
+});
+
+const devolverStock = async (tx, pedidoId) => {
+    for (const dp of await detallesConInventario(tx, pedidoId)) {
+        if (!dp.inventario || esProductoServicio(dp.inventario)) continue;
+        await tx.inventario.update({
+            where: { id: dp.inventario_id },
+            data:  { cantidad: { increment: dp.cantidad }, updated_at: new Date() },
+        });
+    }
+};
+
+/** Saca del inventario lo del pedido. Devuelve los productos que quedaron en negativo. */
+const descontarStock = async (tx, pedidoId) => {
+    const enNegativo = [];
+    for (const dp of await detallesConInventario(tx, pedidoId)) {
+        if (!dp.inventario || esProductoServicio(dp.inventario)) continue;
+        const { cantidad } = await tx.inventario.update({
+            where:  { id: dp.inventario_id },
+            data:   { cantidad: { decrement: dp.cantidad }, updated_at: new Date() },
+            select: { cantidad: true },
+        });
+        if ((cantidad ?? 0) < 0) enNegativo.push({ nombre: dp.inventario.nombre, cantidad });
+    }
+    return enNegativo;
+};
+
 // ==========================================
 // 1. CREAR PEDIDO (CREATE)
 // ==========================================
@@ -32,14 +69,10 @@ export const createPedido = async (req, res) => {
                 });
                 if (!producto) throw new Error(`Producto ID ${item.inventario_id} no encontrado o no autorizado.`);
 
-                const esServicio = esProductoServicio(producto);
-                if (!esServicio && producto.cantidad < item.cantidad) {
-                    throw new Error(`Stock insuficiente para '${producto.nombre}'. Disponible: ${producto.cantidad}`);
-                }
-
+                // Sin validar stock: se descuenta al completar el pedido.
                 const precioUnitario = Number(producto.monto);
                 totalPedido += precioUnitario * item.cantidad;
-                itemsProcesados.push({ producto, cantidad: item.cantidad, precioUnitario, esServicio });
+                itemsProcesados.push({ producto, cantidad: item.cantidad, precioUnitario });
             }
 
             const pedido = await tx.pedidos.create({
@@ -62,12 +95,6 @@ export const createPedido = async (req, res) => {
                         precio_unitario: item.precioUnitario,
                     },
                 });
-                if (!item.esServicio) {
-                    await tx.inventario.update({
-                        where: { id: item.producto.id },
-                        data:  { cantidad: { decrement: item.cantidad }, updated_at: new Date() },
-                    });
-                }
             }
 
             return { pedido_id: pedido.id, total: totalPedido };
@@ -106,6 +133,8 @@ export const getPedidos = async (req, res) => {
                 p.persona_id,
                 COALESCE(pe.nombre, p.cliente_nombre, 'Cliente General') AS cliente_nombre,
                 pe.apellido AS cliente_apellido,
+                pe.celular AS cliente_celular,
+                pe.direccion AS cliente_direccion,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -143,7 +172,7 @@ export const getPedidoById = async (req, res) => {
             where: { id: Number(id), business_id: businessId },
             include: {
                 personas: {
-                    select: { nombre: true, apellido: true, numero_documento: true, tipo_documento: true },
+                    select: { nombre: true, apellido: true, numero_documento: true, tipo_documento: true, celular: true, direccion: true },
                 },
                 detalle_pedidos: {
                     include: {
@@ -160,8 +189,10 @@ export const getPedidoById = async (req, res) => {
         return res.status(200).json({
             pedido: {
                 ...cabecera,
-                cliente_nombre:    personas?.nombre,
+                cliente_nombre:    personas?.nombre ?? cabecera.cliente_nombre,
                 cliente_apellido:  personas?.apellido,
+                cliente_celular:   personas?.celular ?? null,
+                cliente_direccion: personas?.direccion ?? null,
                 numero_documento:  personas?.numero_documento,
                 tipo_documento:    personas?.tipo_documento,
             },
@@ -192,6 +223,7 @@ export const updateEstadoPedido = async (req, res) => {
             return res.status(400).json({ message: "Estado no válido" });
         }
 
+        let enNegativo = [];
         const updatedPedido = await prisma.$transaction(async (tx) => {
             const pedido = await tx.pedidos.findFirst({
                 where: { id: Number(id), business_id: businessId },
@@ -200,39 +232,17 @@ export const updateEstadoPedido = async (req, res) => {
             if (!pedido) throw Object.assign(new Error("Pedido no encontrado"), { status: 404 });
 
             const estadoActual = pedido.estado;
+            let descontado = pedido.stock_descontado;
 
-            // CASO A: → ANULADO (devolver stock)
-            if (nuevo_estado === 'ANULADO' && estadoActual !== 'ANULADO') {
-                const detalles = await tx.detalle_pedidos.findMany({
-                    where: { pedido_id: Number(id) },
-                    include: { inventario: { select: { tipo_programa: true, tipo_item: true } } },
-                });
-                for (const dp of detalles) {
-                    if (!esProductoServicio(dp.inventario)) {
-                        await tx.inventario.update({
-                            where: { id: dp.inventario_id },
-                            data:  { cantidad: { increment: dp.cantidad } },
-                        });
-                    }
-                }
-            }
-
-            // CASO B: ANULADO → reactivar (descontar stock)
-            if (estadoActual === 'ANULADO' && nuevo_estado !== 'ANULADO') {
-                const detalles = await tx.detalle_pedidos.findMany({
-                    where: { pedido_id: Number(id) },
-                    include: { inventario: { select: { cantidad: true, tipo_programa: true, tipo_item: true } } },
-                });
-                for (const dp of detalles) {
-                    if (!esProductoServicio(dp.inventario)) {
-                        if ((dp.inventario.cantidad ?? 0) < dp.cantidad) {
-                            throw new Error(`No se puede reactivar: Stock insuficiente para producto ID ${dp.inventario_id}`);
-                        }
-                        await tx.inventario.update({
-                            where: { id: dp.inventario_id },
-                            data:  { cantidad: { decrement: dp.cantidad } },
-                        });
-                    }
+            // Stock: solo un pedido COMPLETADO tiene su inventario fuera. Al pasar
+            // a ENTREGADO sale; al anularlo o regresarlo a pendiente, vuelve.
+            if (nuevo_estado !== estadoActual) {
+                if (nuevo_estado === 'ENTREGADO' && !descontado) {
+                    enNegativo = await descontarStock(tx, Number(id));
+                    descontado = true;
+                } else if (nuevo_estado !== 'ENTREGADO' && descontado) {
+                    await devolverStock(tx, Number(id));
+                    descontado = false;
                 }
             }
 
@@ -276,7 +286,7 @@ export const updateEstadoPedido = async (req, res) => {
 
             return tx.pedidos.update({
                 where: { id: Number(id) },
-                data:  { estado: nuevo_estado, updated_at: new Date() },
+                data:  { estado: nuevo_estado, stock_descontado: descontado, updated_at: new Date() },
             });
         });
 
@@ -284,6 +294,8 @@ export const updateEstadoPedido = async (req, res) => {
             success: true,
             message: `Pedido actualizado a ${nuevo_estado}`,
             data: updatedPedido,
+            // Productos que quedaron con stock negativo al completar (faltan por producir o comprar).
+            sin_stock: enNegativo,
         });
     } catch (error) {
         console.error("Error actualizando estado:", error);
@@ -303,29 +315,18 @@ export const deletePedido = async (req, res) => {
         await prisma.$transaction(async (tx) => {
             const pedido = await tx.pedidos.findFirst({
                 where: { id: Number(id), business_id: businessId },
-                select: { estado: true },
+                select: { estado: true, stock_descontado: true },
             });
             if (!pedido) throw Object.assign(new Error("Pedido no encontrado"), { status: 404 });
 
-            if (pedido.estado !== 'ANULADO') {
-                const detalles = await tx.detalle_pedidos.findMany({
-                    where: { pedido_id: Number(id) },
-                    include: { inventario: { select: { tipo_programa: true, tipo_item: true } } },
-                });
-                for (const dp of detalles) {
-                    if (!esProductoServicio(dp.inventario)) {
-                        await tx.inventario.update({
-                            where: { id: dp.inventario_id },
-                            data:  { cantidad: { increment: dp.cantidad } },
-                        });
-                    }
-                }
-            }
+            // Si el pedido ya había sacado su inventario, vuelve al stock.
+            if (pedido.stock_descontado) await devolverStock(tx, Number(id));
 
+            // El ingreso de un pedido completado se conserva (FK ON DELETE SET NULL).
             await tx.pedidos.delete({ where: { id: Number(id) } });
         });
 
-        return res.status(200).json({ message: "Pedido eliminado y stock restaurado correctamente" });
+        return res.status(200).json({ message: "Pedido eliminado" });
     } catch (error) {
         console.error("Error eliminando pedido:", error);
         const status = error.status || 500;
@@ -345,24 +346,15 @@ export const updatePedido = async (req, res) => {
         await prisma.$transaction(async (tx) => {
             const pedido = await tx.pedidos.findFirst({
                 where: { id: Number(id), business_id: businessId },
-                select: { estado: true },
+                select: { estado: true, stock_descontado: true },
             });
             if (!pedido) throw new Error("Pedido no encontrado");
             if (pedido.estado !== 'PENDIENTE') throw new Error("Solo se pueden editar pedidos PENDIENTES");
+            if (!Array.isArray(items) || items.length === 0) throw new Error("El pedido debe contener al menos un producto");
 
-            // Restaurar stock anterior
-            const oldDetalles = await tx.detalle_pedidos.findMany({
-                where: { pedido_id: Number(id) },
-                include: { inventario: { select: { tipo_programa: true, tipo_item: true } } },
-            });
-            for (const dp of oldDetalles) {
-                if (!esProductoServicio(dp.inventario)) {
-                    await tx.inventario.update({
-                        where: { id: dp.inventario_id },
-                        data:  { cantidad: { increment: dp.cantidad } },
-                    });
-                }
-            }
+            // Un pendiente creado antes del cambio aún tiene su stock fuera: vuelve
+            // (se descontará al completarlo).
+            if (pedido.stock_descontado) await devolverStock(tx, Number(id));
 
             await tx.detalle_pedidos.deleteMany({ where: { pedido_id: Number(id) } });
 
@@ -371,20 +363,11 @@ export const updatePedido = async (req, res) => {
                 const producto = await tx.inventario.findFirst({
                     where: { id: newItem.inventario_id, business_id: businessId },
                 });
-                const esServicio = esProductoServicio(producto);
-                if (!esServicio && producto.cantidad < newItem.cantidad) {
-                    throw new Error(`Stock insuficiente para producto ID ${producto.id}`);
-                }
+                if (!producto) throw new Error(`Producto ID ${newItem.inventario_id} no encontrado o no autorizado.`);
                 nuevoTotal += Number(producto.monto) * newItem.cantidad;
                 await tx.detalle_pedidos.create({
                     data: { pedido_id: Number(id), inventario_id: producto.id, cantidad: newItem.cantidad, precio_unitario: producto.monto },
                 });
-                if (!esServicio) {
-                    await tx.inventario.update({
-                        where: { id: producto.id },
-                        data:  { cantidad: { decrement: newItem.cantidad }, updated_at: new Date() },
-                    });
-                }
             }
 
             await tx.pedidos.update({
@@ -394,6 +377,7 @@ export const updatePedido = async (req, res) => {
                     cliente_nombre: !persona_id && cliente_nombre ? cliente_nombre.trim() : null,
                     total:         nuevoTotal,
                     observaciones,
+                    stock_descontado: false,
                     updated_at:    new Date(),
                 },
             });

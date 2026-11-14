@@ -45,10 +45,9 @@ const fechaLegible = (iso) => {
 const fallo = (status, message) => Object.assign(new Error(message), { status });
 
 /**
- * Crea el pedido web: cliente (persona) por celular, pedido PENDIENTE, detalle y
- * descuento de inventario. Los productos se hacen por encargo, así que el stock
- * puede quedar negativo (indica cuántas faltan por producir); al ANULAR el pedido el
- * flujo normal de RapiCtrl lo devuelve.
+ * Crea el pedido web: cliente (persona) por celular, pedido PENDIENTE y detalle.
+ * El inventario NO se toca aquí: sale cuando el pedido se marca completado en
+ * RapiCtrl (y como se hace por encargo, ahí el stock puede quedar negativo).
  */
 export const registrarPedidoWeb = async (tx, businessId, cfg, body) => {
     const codigo = texto(body.codigo, 30);
@@ -157,12 +156,6 @@ export const registrarPedidoWeb = async (tx, businessId, cfg, body) => {
         await tx.detalle_pedidos.create({
             data: { pedido_id: pedido.id, inventario_id: p.id, cantidad: cant, precio_unitario: p.monto },
         });
-        if (p.tipo_item !== 'servicio') {
-            await tx.inventario.update({
-                where: { id: p.id },
-                data: { cantidad: { decrement: cant }, updated_at: new Date() },
-            });
-        }
     }
 
     return { pedido_id: pedido.id, total, duplicado: false };

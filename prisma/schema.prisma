@@ -250,6 +250,8 @@ model pedidos {
   updated_at      DateTime?           @default(now()) @db.Timestamp(6)
   cierre_id       Int?
   business_id     Int?
+  /// true = el inventario de este pedido ya salió (se descuenta al completarlo).
+  stock_descontado Boolean           @default(false)
   detalle_pedidos detalle_pedidos[]
   ingresos        ingresos[]          @ignore
   cierres         cierres?            @relation(fields: [cierre_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_pedidos_cierre")
