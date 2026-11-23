@@ -33,11 +33,13 @@ const CUENTA        = 'Nequi';
 // `compartido`: el link también lo usan otras páginas (el de "Diplomados" está en
 // Limpieza, Bioseguridad y otros cursos), así que solo dice el curso si el lead
 // del cliente es de ese curso.
-// Bodega y Atención al Cliente pasaron a 44.900 con link nuevo (zYOHbK, i4NyQU). Los
-// links de 50.000 se quedan para los pagos que entren por las páginas anteriores
+// Bodega pasó a 49.900 con link nuevo (Nsf0zx, nov 2026); antes Bodega y Atención
+// al Cliente pasaron a 44.900 con link nuevo (zYOHbK, i4NyQU). Los links anteriores
+// (44.900 y 50.000) se quedan para los pagos que entren por las páginas anteriores
 // (jzJ7MY de Bodega; el de "Diplomados" de Atención).
 const PRODUCTOS_NEQUI = [
     { servicio: 'manipulacion-alimentos', precio: 25000, inventarioId: 2,   link: '8c4kg6' }, // certificado + carnet
+    { servicio: 'auxiliar-bodega',        precio: 49900, inventarioId: 149, link: 'Nsf0zx' }, // diploma + certificado
     { servicio: 'auxiliar-bodega',        precio: 44900, inventarioId: 149, link: 'zYOHbK' }, // diploma + certificado
     { servicio: 'auxiliar-bodega',        precio: 50000, inventarioId: 149, link: 'jzJ7MY' }, // diploma + certificado
     { servicio: 'atencion-cliente',       precio: 44900, inventarioId: 165, link: 'i4NyQU' }, // diploma + certificado
