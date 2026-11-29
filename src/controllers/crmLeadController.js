@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import prisma from '../prisma.js';
 import { sendLeadEvent, estadoToEventName, getClientMeta, normalizarServicio } from '../services/metaConversions.js';
+import { procesarRecordatoriosPago } from '../services/recordatorioPago.js';
 import { buildFiltroFechas } from '../utils/dateRange.js';
 
 // Estados y orígenes válidos (mismos valores que usa el frontend)
@@ -379,5 +381,25 @@ export const deleteLead = async (req, res) => {
     } catch (error) {
         console.error("Error eliminando lead:", error);
         return res.status(500).json({ message: "Error interno al eliminar" });
+    }
+};
+
+// ==========================================
+// 9. CORREO DE RECUPERACIÓN DEL PAGO (CRON)
+// ==========================================
+// POST /api/crm/leads/recordatorio-pago/procesar (Cloud Scheduler cada 5 min).
+// Sin token de usuario: mismo secreto que el cron de Tareas (header x-cron-secret).
+// ?dry=1 solo devuelve a quiénes les escribiría, sin marcar ni enviar nada.
+export const procesarRecordatoriosPagoCron = async (req, res) => {
+    const esperado = process.env.TAREAS_CRON_SECRET || '';
+    const recibido = String(req.headers['x-cron-secret'] || '');
+    const ok = esperado.length >= 16 && recibido.length === esperado.length
+        && crypto.timingSafeEqual(Buffer.from(recibido), Buffer.from(esperado));
+    if (!ok) return res.status(401).json({ message: 'No autorizado' });
+    try {
+        res.json(await procesarRecordatoriosPago({ dry: req.query.dry === '1' }));
+    } catch (error) {
+        console.error('[recordatorio-pago] procesar', error);
+        res.status(500).json({ message: error.message });
     }
 };

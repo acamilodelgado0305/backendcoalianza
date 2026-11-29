@@ -305,6 +305,9 @@ model crm_leads {
   servicio         String?   @db.VarChar(100)
   created_at       DateTime? @default(now()) @db.Timestamp(6)
   updated_at       DateTime? @default(now()) @db.Timestamp(6)
+  /// Correo de recuperación del pago (services/recordatorioPago.js): cuándo se mandó y, si falló, por qué.
+  recordatorio_pago_at    DateTime? @db.Timestamptz(6)
+  recordatorio_pago_error String?
 
   @@index([business_id], map: "idx_crm_leads_business")
   @@index([estado], map: "idx_crm_leads_estado")

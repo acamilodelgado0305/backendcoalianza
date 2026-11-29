@@ -9,6 +9,7 @@ import {
     getLeadStats,
     updateLead,
     deleteLead,
+    procesarRecordatoriosPagoCron,
 } from '../controllers/crmLeadController.js';
 
 const router = express.Router();
@@ -22,6 +23,10 @@ router.post('/publico', createLeadPublico);
 // PUT /api/crm/leads/publico/:id  -> Actualizar lead sin token (business_id en el body)
 // Útil para avanzar el embudo desde una página pública, p. ej. estado -> 'PROPUESTA'
 router.put('/publico/:id', updateLeadPublico);
+
+// POST /api/crm/leads/recordatorio-pago/procesar -> Cron (Cloud Scheduler cada 5 min):
+// correo de recuperación a quien aprobó el examen y no pagó. Header x-cron-secret.
+router.post('/recordatorio-pago/procesar', procesarRecordatoriosPagoCron);
 
 // ==========================================
 // ZONA PRIVADA (requiere JWT)

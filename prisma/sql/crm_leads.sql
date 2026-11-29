@@ -24,5 +24,10 @@ CREATE TABLE IF NOT EXISTS crm_leads (
 ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS tipo_documento   VARCHAR(10);
 ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS numero_documento VARCHAR(30);
 
+-- Correo de recuperación del pago (src/services/recordatorioPago.js). Correr ANTES
+-- de desplegar el backend que las trae en schema.prisma.
+ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS recordatorio_pago_at    TIMESTAMPTZ;
+ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS recordatorio_pago_error TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_crm_leads_business ON crm_leads (business_id);
 CREATE INDEX IF NOT EXISTS idx_crm_leads_estado   ON crm_leads (estado);
